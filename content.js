@@ -277,6 +277,252 @@
     setTimeout(flash, 1200); // already in view -> no scrollend
   }
 
+  // ---------- Project status ----------
+  // GitHub's issue page embeds the issue's project items (Status value + option color), so a same-origin
+  // fetch with the user's cookies is enough; no API token. Logged-out pages carry them as JSON
+  // (react-app.embeddedData), logged-in pages as a seroval stream: JavaScript such as
+  // `fieldValueByName:$R[927]={name:"Todo",color:"BLUE",isArchived:!1}`. Both are read below without eval.
+  // The cache is kept in chrome.storage.local, so after F5 a row shows its last known status at once
+  // and is refreshed in the background when older than STATUS_TTL.
+  const STATUS_TTL = 120000;
+  const STATUS_CONCURRENCY = 4;
+  const STATUS_STORE = "gsnStatus";
+  const STATUS_KEEP = 500;
+  // issue key -> { status, at, loading }; status: object, null = in no project, undefined = never loaded
+  const statusCache = new Map();
+  const statusQueue = [];
+  let statusRunning = 0;
+  let statusReady = false; // stored cache read (or no storage)
+  let saveTimer = null;
+
+  try {
+    chrome.storage.local.get(STATUS_STORE, (v) => {
+      for (const [k, e] of Object.entries(v?.[STATUS_STORE] || {})) {
+        if (!statusCache.has(k)) statusCache.set(k, { status: e.s, at: e.at });
+      }
+      statusReady = true;
+      schedule();
+    });
+  } catch {
+    statusReady = true; // no extension storage (page without the extension context)
+  }
+
+  function saveStatus() {
+    if (saveTimer) return;
+    saveTimer = setTimeout(() => {
+      saveTimer = null;
+      const known = [...statusCache].filter(([, c]) => c.status !== undefined).sort((a, b) => b[1].at - a[1].at);
+      const out = {};
+      for (const [k, c] of known.slice(0, STATUS_KEEP)) out[k] = { s: c.status, at: c.at };
+      try { chrome.storage.local.set({ [STATUS_STORE]: out }); } catch {} // extension reloaded: context gone
+    }, 1000);
+  }
+
+  // keep the color shown while the status is fetched again
+  function markStale(key) {
+    const c = statusCache.get(key);
+    if (c && !c.loading) c.at = 0;
+  }
+
+  const IDENT_RE = /[A-Za-z_$][\w$]*/y;
+  const NUM_RE = /-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?n?/iy;
+  const REF_RE = /\[(\d+)\]/y;
+  const LITERALS = new Map([["null", null], ["true", true], ["false", false], ["undefined", undefined], ["NaN", NaN], ["Infinity", Infinity]]);
+  const ESCAPES = { n: "\n", r: "\r", t: "\t", b: "\b", f: "\f", v: "\v", 0: "\0" };
+
+  function matchAt(re, s, i) {
+    re.lastIndex = i;
+    return re.exec(s)?.[0] ?? null;
+  }
+
+  // index just past the string literal that starts at s[i]
+  function strEnd(s, i) {
+    const q = s[i];
+    for (i++; i < s.length; i++) {
+      if (s[i] === "\\") i++;
+      else if (s[i] === q) return i + 1;
+    }
+    return s.length;
+  }
+
+  const unquote = (lit) =>
+    lit.slice(1, -1).replace(/\\(u\{[\da-f]+\}|u[\da-f]{4}|x[\da-f]{2}|[\s\S])/gi, (_, e) => {
+      if (e.length > 1 && (e[0] === "u" || e[0] === "x")) {
+        return String.fromCodePoint(parseInt(e.replace(/^[ux]\{?|\}$/g, ""), 16));
+      }
+      return ESCAPES[e] ?? e;
+    });
+
+  // Where the `projectItems` value of issue #num starts in one script: in the object that also holds
+  // `number: num`, or (data split by fragment) in one holding the `id` of that issue. -1 when absent.
+  function findProjectItems(src, num) {
+    const stack = [];
+    const found = [];
+    const ids = new Set();
+    const onKey = (f, k, v) => {
+      if (k === "number") f.num = matchAt(NUM_RE, src, v);
+      else if (k === "id" && src[v] === '"') f.id = src.slice(v, strEnd(src, v));
+      else if (k === "projectItems" && f.pi < 0) f.pi = v;
+    };
+    for (let i = 0; i < src.length; i++) {
+      const c = src[i];
+      const top = stack[stack.length - 1];
+      if (c === '"' || c === "'" || c === "`") {
+        const e = strEnd(src, i);
+        if (top?.obj && src[e] === ":") onKey(top, unquote(src.slice(i, e)), e + 1);
+        i = e - 1;
+      } else if (c === "{" || c === "[" || c === "(") {
+        stack.push({ obj: c === "{", num: null, id: null, pi: -1 });
+      } else if (c === "}" || c === "]" || c === ")") {
+        const f = stack.pop();
+        if (!f?.obj) continue;
+        if (f.num === num && f.id) ids.add(f.id);
+        if (f.pi >= 0) found.push(f);
+      } else if (top?.obj && /[A-Za-z_$]/.test(c) && !/[\w$]/.test(src[i - 1] || "")) {
+        const k = matchAt(IDENT_RE, src, i);
+        if (src[i + k.length] === ":") onKey(top, k, i + k.length + 1);
+        i += k.length - 1;
+      }
+    }
+    const hit = found.find((f) => f.num === num) || found.find((f) => f.id && ids.has(f.id));
+    return hit ? hit.pi : -1;
+  }
+
+  // One data value (object, array, string, number, literal, `$R[n]` reference or `$R[n]=value`) of a JSON or
+  // seroval text starting at `pos`. Anything else (functions, constructors…) is skipped and read as undefined.
+  function readValue(src, ctx, pos, depth = 0) {
+    let i = pos;
+    const ws = () => { while (i < src.length && /\s/.test(src[i])) i++; };
+    const fail = () => { throw new Error(`unexpected "${src.slice(i, i + 20)}"`); };
+    const str = () => { const e = strEnd(src, i); const v = unquote(src.slice(i, e)); i = e; return v; };
+    const skip = () => { // up to the next , } ] ) of this level
+      for (let d = 0; i < src.length; i++) {
+        const c = src[i];
+        if (c === '"' || c === "'" || c === "`") i = strEnd(src, i) - 1;
+        else if (c === "{" || c === "[" || c === "(") d++;
+        else if (c === "}" || c === "]" || c === ")") { if (d-- === 0) return; }
+        else if (c === "," && d === 0) return;
+      }
+    };
+    const resolve = (ref) => {
+      if (ctx.refs.has(ref)) return ctx.refs.get(ref);
+      const at = ctx.all.indexOf(ref + "=");
+      if (at < 0 || depth > 20) return undefined;
+      const v = readValue(ctx.all, ctx, at + ref.length + 1, depth + 1);
+      ctx.refs.set(ref, v);
+      return v;
+    };
+    const val = () => {
+      ws();
+      const c = src[i];
+      if (c === "{" || c === "[") {
+        const isObj = c === "{";
+        const close = isObj ? "}" : "]";
+        const out = isObj ? {} : [];
+        i++;
+        for (;;) {
+          ws();
+          if (src[i] === close) { i++; return out; }
+          if (!isObj) {
+            if (src[i] === ",") out.push(undefined); // hole
+            else out.push(val());
+          } else {
+            let k;
+            if (src[i] === '"' || src[i] === "'") k = str();
+            else {
+              k = matchAt(IDENT_RE, src, i) ?? matchAt(NUM_RE, src, i);
+              if (k == null) fail();
+              i += k.length;
+            }
+            ws();
+            if (src[i] !== ":") fail();
+            i++;
+            out[k] = val();
+          }
+          ws();
+          if (src[i] === ",") i++;
+          else if (src[i] !== close) fail();
+        }
+      }
+      if (c === '"' || c === "'") return str();
+      if (c === "!") { i++; ws(); const n = matchAt(NUM_RE, src, i); if (n == null) fail(); i += n.length; return !Number(n); }
+      const n = matchAt(NUM_RE, src, i);
+      if (n != null) { i += n.length; return Number(n.replace(/n$/i, "")); }
+      const id = matchAt(IDENT_RE, src, i);
+      if (id != null) {
+        i += id.length;
+        const r = matchAt(REF_RE, src, i);
+        if (r != null) {
+          const ref = id + r;
+          i += r.length;
+          ws();
+          if (src[i] !== "=" || src[i + 1] === "=") return resolve(ref);
+          i++;
+          const v = val();
+          ctx.refs.set(ref, v);
+          return v;
+        }
+        if (LITERALS.has(id)) return LITERALS.get(id);
+        if (id === "void") { ws(); const z = matchAt(NUM_RE, src, i); if (z != null) i += z.length; return undefined; }
+      }
+      skip();
+      return undefined;
+    };
+    return val();
+  }
+
+  function pickStatus(items) {
+    const nodes = items?.edges ? items.edges.map((e) => e?.node) : items?.nodes || [];
+    for (const n of nodes) {
+      const v = n?.fieldValueByName;
+      if (!n || n.isArchived || !v?.name) continue;
+      return { name: v.name, color: String(v.color || "GRAY").toUpperCase(), project: n.project?.title || "" };
+    }
+    return null;
+  }
+
+  async function fetchStatus(it) {
+    const r = await fetch(issueHref(it), { headers: { Accept: "text/html" }, credentials: "same-origin" });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const doc = new DOMParser().parseFromString(await r.text(), "text/html");
+    const texts = [...doc.querySelectorAll("script:not([src])")].map((s) => s.textContent);
+    const ctx = { all: texts.join("\n;\n"), refs: new Map() };
+    for (const t of texts) {
+      if (!t.includes("projectItems")) continue;
+      const at = findProjectItems(t, it.num);
+      if (at >= 0) return pickStatus(readValue(t, ctx, at));
+    }
+    return null;
+  }
+
+  function pumpStatus() {
+    while (statusRunning < STATUS_CONCURRENCY && statusQueue.length) {
+      const it = statusQueue.shift();
+      const prev = statusCache.get(it.key)?.status ?? null;
+      statusRunning++;
+      fetchStatus(it)
+        .catch(() => prev)
+        .then((status) => {
+          statusCache.set(it.key, { status, at: Date.now() });
+          statusRunning--;
+          saveStatus();
+          schedule();
+          pumpStatus();
+        });
+    }
+  }
+
+  // Cached status of an issue (undefined until first known); queues a fetch when missing or stale.
+  function issueStatus(it) {
+    if (!statusReady) return undefined;
+    const c = statusCache.get(it.key);
+    if (c && (c.loading || Date.now() - c.at < STATUS_TTL)) return c.status;
+    statusCache.set(it.key, { status: c?.status, at: 0, loading: true });
+    statusQueue.push({ key: it.key, owner: it.owner, repo: it.repo, num: it.num });
+    pumpStatus();
+    return c?.status;
+  }
+
   // ---------- link building ----------
   // A row's href (Ctrl/middle click -> new tab) is the issue itself; a left click opens it in a panel instead.
   const issueHref = (it) => `${location.origin}/${it.owner}/${it.repo}/issues/${it.num}`;
@@ -316,7 +562,13 @@
       chrome.storage?.sync?.set({ gsnCollapsed: collapsed });
       applyCollapsed(p);
     };
-    p.querySelector(".gsn-refresh").onclick = (e) => { e.stopPropagation(); pending.clear(); lastKey = ""; render(); };
+    p.querySelector(".gsn-refresh").onclick = (e) => {
+      e.stopPropagation();
+      pending.clear();
+      for (const k of statusCache.keys()) markStale(k);
+      lastKey = "";
+      render();
+    };
     p.querySelector(".gsn-locate").onclick = (e) => { e.stopPropagation(); scrollToNative(); };
     p.querySelector(".gsn-search").oninput = () => applyFilter(p);
 
@@ -413,9 +665,12 @@
   let shown = new Map(); // key -> item currently in the panel, for the click handler
   let shownCur = null;
   let shownRoot = "";
+  let shownActive = "";
 
   const namesOf = (i) => (i.assignees || []).map((u) => u.name || u.src).join(", ");
-  const rowSig = (i) => `${i.key}:${i.depth}:${i.state}:${i.expanded}:${i.progress}:${namesOf(i)}:${i.title}`;
+  const statusSig = (i) =>
+    i.status === undefined ? "?" : i.status ? `${i.status.color}/${i.status.name}/${i.status.project}` : "";
+  const rowSig = (i) => `${i.key}:${i.depth}:${i.state}:${i.expanded}:${i.progress}:${statusSig(i)}:${namesOf(i)}:${i.title}`;
 
   function createRow() {
     const a = document.createElement("a");
@@ -441,11 +696,18 @@
     }
     el.href = issueHref(it);
     const names = (it.assignees || []).map((u) => u.name).filter(Boolean).join(", ");
-    el.title = `${it.owner}/${it.repo}#${it.num}\n${it.title}` + (names ? `\nAssignee: ${names}` : "");
-    el.dataset.search = `#${it.num} ${it.title} ${names}`.toLowerCase();
+    const st = it.status;
+    el.title = `${it.owner}/${it.repo}#${it.num}\n${it.title}` +
+      (st ? `\nStatus: ${st.name}` + (st.project ? ` (${st.project})` : "") : "") +
+      (names ? `\nAssignee: ${names}` : "");
+    el.dataset.search = `#${it.num} ${it.title} ${st ? st.name : ""} ${names}`.toLowerCase();
     el.classList.remove("gsn-open", "gsn-closed", "gsn-skipped");
     el.classList.add("gsn-" + it.state);
     el.classList.toggle("gsn-active", active);
+    const dot = q(".gsn-dot");
+    if (st) dot.dataset.color = st.color;
+    else if (st === undefined) dot.dataset.color = "PENDING";
+    else delete dot.dataset.color;
     const c = q(".gsn-caret");
     if (it.expanded === null) {
       c.textContent = "";
@@ -511,9 +773,12 @@
     // only issues that have sub-issues get the panel
     if (!raw?.length) { panel?.classList.add("gsn-none"); lastKey = ""; return; }
 
-    const items = applyPending(raw);
     const rootKey = refKey(cur);
     const activeKey = cur.active ? refKey(cur.active) : "";
+    // the issue just closed in GitHub's side panel may have had its status changed there
+    if (shownActive && shownActive !== activeKey) markStale(shownActive);
+    shownActive = activeKey;
+    const items = applyPending(raw).map((i) => (i.loading ? i : { ...i, status: issueStatus(i) }));
     const key = [cur.mode, rootKey, activeKey, items.map(rowSig).join(",")].join("|");
     if (key === lastKey) return;
     lastKey = key;
