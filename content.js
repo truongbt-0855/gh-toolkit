@@ -221,15 +221,22 @@
   function toggleNative(cur, it) {
     const li = freshRow(cur, it)?.row;
     if (!li) return;
+    // GitHub may focus the row it toggles: keep the page where it is and the focus where it was
+    const x = scrollX, y = scrollY, focused = document.activeElement;
     const t = nativeToggle(li);
     if (t) {
       if (typeof t.click === "function") t.click();
       else t.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-      return;
+    } else {
+      // TreeView keyboard handling as last resort
+      const key = li.getAttribute("aria-expanded") === "true" ? "ArrowLeft" : "ArrowRight";
+      li.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
     }
-    // TreeView keyboard handling as last resort
-    const key = li.getAttribute("aria-expanded") === "true" ? "ArrowLeft" : "ArrowRight";
-    li.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    if (scrollX !== x || scrollY !== y) scrollTo(x, y);
+    const now = document.activeElement;
+    if (now === focused) return;
+    if (focused && focused !== document.body && focused.isConnected) focused.focus({ preventScroll: true });
+    else now?.blur?.();
   }
 
   function sidePanelShows(it) {
@@ -654,6 +661,33 @@
     return out;
   }
 
+  // Every branch is opened by default: once, the first time its row is seen under the current root,
+  // so a branch the user closes afterwards stays closed. Children that appear get the same treatment.
+  const autoOpened = new Set();
+  let autoRoot = "";
+
+  function autoExpand(cur, rootKey, items) {
+    if (autoRoot !== rootKey) {
+      autoRoot = rootKey;
+      autoOpened.clear();
+    }
+    let opened = 0;
+    for (const it of items) {
+      if (it.expanded === null) continue;
+      if (autoOpened.has(it.key)) {
+        // a closed branch reopens with its whole subtree expanded again
+        if (it.expanded === false) for (const k of kidsCache.get(it.key) || []) autoOpened.delete(k.key);
+        continue;
+      }
+      autoOpened.add(it.key);
+      if (it.expanded || pending.has(it.key)) continue;
+      pending.set(it.key, { open: true, until: Date.now() + 4000 });
+      toggleNative(cur, it);
+      opened++;
+    }
+    if (opened) setTimeout(schedule, 4100);
+  }
+
   function toggleBranch(cur, it) {
     pending.set(it.key, { open: !it.expanded, until: Date.now() + 4000 });
     setTimeout(schedule, 4100);
@@ -774,6 +808,7 @@
     if (!raw?.length) { panel?.classList.add("gsn-none"); lastKey = ""; return; }
 
     const rootKey = refKey(cur);
+    autoExpand(cur, rootKey, raw);
     const activeKey = cur.active ? refKey(cur.active) : "";
     // the issue just closed in GitHub's side panel may have had its status changed there
     if (shownActive && shownActive !== activeKey) markStale(shownActive);

@@ -24,6 +24,9 @@ mở/đóng nhánh con (bấm vào đây sẽ mở/đóng luôn nhánh đó tron
 trang khi nhánh đang mở), badge `1/2` = tiến độ sub-issue con.
 Nhánh mở/đóng ngay khi bấm, có animation: lần đầu mở hiện dòng "Đang tải…" trong lúc GitHub load con,
 các lần sau lấy từ cache nên sổ ra liền.
+Mặc định mọi nhánh đều mở sẵn, tới cấp sâu nhất (extension tự mở luôn trong panel của GitHub, trang không bị cuộn).
+Mỗi nhánh chỉ tự mở một lần: nhánh mày đóng (ở panel này hay ở list của GitHub) thì giữ đóng; đóng rồi mở lại
+một nhánh cha thì cả cây con bên dưới lại mở hết.
 Title chỉ hiện các prefix `[...]` tiếng Anh/Việt ở đầu, bỏ prefix tiếng Nhật
 (`[Seed data] [CR][機能名] タイトル…` → `[Seed data] [CR]`); rê chuột để xem title đầy đủ, ô lọc vẫn tìm theo title đầy đủ.
 
