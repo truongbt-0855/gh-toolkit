@@ -63,22 +63,34 @@
 .gsn-placeholder { cursor: default; }
 .gsn-item.gsn-placeholder:hover { background: none; }
 .gsn-placeholder .gsn-dot, .gsn-placeholder .gsn-num { display: none; }
-.gsn-placeholder .gsn-text { color: var(--fgColor-muted, #59636e); font-weight: 400; animation: gsn-pulse 1s ease-in-out infinite; }
+.gsn-placeholder .gsn-text { color: var(--fgColor-muted, #59636e); font-weight: 400; }
+.gsn-placeholder.gsn-loading .gsn-text { animation: gsn-pulse 1s ease-in-out infinite; }
 .gsn-item:hover { background: var(--bgColor-neutral-muted, rgba(175,184,193,.2)); text-decoration: none; }
 .gsn-item.gsn-hidden { display: none; }
+/* the issue being viewed: the side panel's, else the page's */
 .gsn-item.gsn-active {
   background: var(--bgColor-accent-muted, #ddf4ff);
   box-shadow: inset 2px 0 0 var(--fgColor-accent, #0969da);
 }
+.gsn-item.gsn-active .gsn-num { color: var(--fgColor-accent, #0969da); font-weight: 600; }
+/* the page's issue while the side panel shows another one */
+.gsn-item.gsn-current { box-shadow: inset 2px 0 0 var(--borderColor-accent-muted, rgba(84,174,255,.4)); }
+.gsn-item.gsn-current .gsn-num { color: var(--fgColor-accent, #0969da); }
+.gsn-root .gsn-text { font-weight: 600; }
 
-/* tree guides: one vertical line per level, joined across rows */
+/* tree guides: one vertical line per level, joined across rows. The root's line runs under the root's dot, the
+   others under their parent's chevron. The root never has a chevron, so its row has no chevron slot; the first
+   level is only indented enough for its chevrons to clear the root's line. */
 .gsn-indent { flex: none; display: flex; align-self: stretch; }
 .gsn-indent:empty { display: none; }
-.gsn-guide { width: 16px; position: relative; }
+.gsn-guide { flex: none; width: 16px; position: relative; }
+.gsn-guide:first-child { width: 4px; }
 .gsn-guide::before {
-  content: ""; position: absolute; left: 8px; top: 0; bottom: 0;
+  content: ""; position: absolute; left: 13px; top: 0; bottom: 0;
   border-left: 1px solid var(--borderColor-default, #d1d9e0);
 }
+.gsn-guide:first-child::before { left: 5px; }
+.gsn-root .gsn-caret { display: none; }
 
 .gsn-caret {
   flex: none; width: 16px; height: 16px;
@@ -148,6 +160,6 @@
 .gsn-flash { animation: gsn-flash 1.5s ease-out; border-radius: 6px; }
 
 @media (prefers-reduced-motion: reduce) {
-  .gsn-item.gsn-enter, .gsn-item.gsn-leave, .gsn-placeholder .gsn-text, .gsn-item .gsn-dot[data-color="PENDING"] { animation: none; }
+  .gsn-item.gsn-enter, .gsn-item.gsn-leave, .gsn-placeholder.gsn-loading .gsn-text, .gsn-item .gsn-dot[data-color="PENDING"] { animation: none; }
   .gsn-caret svg, .gsn-dot { transition: none; }
 }

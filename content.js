@@ -2,7 +2,6 @@
 (() => {
   const PANEL_ID = "gsn-panel";
   const ISSUE_RE = /^\/([^/]+)\/([^/]+)\/issues\/(\d+)\/?$/;
-  const TREEITEM = '[role="treeitem"]';
   const CHEVRON = '<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path fill="currentColor" d="M6.22 3.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L9.94 8 6.22 4.28a.75.75 0 0 1 0-1.06Z"/></svg>';
   const LOCATE = '<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">' +
     '<circle cx="8" cy="8" r="4.5"/><circle cx="8" cy="8" r="1" fill="currentColor"/><path d="M8 .75v2.5M8 12.75v2.5M.75 8h2.5M12.75 8h2.5"/></svg>';
@@ -34,7 +33,7 @@
 
   // leading [...] groups minus the Japanese ones: "[Seed data] [CR][機能名] タイトル…" -> "[Seed data] [CR]"
   const GROUP_RE = /\s*(?:\[[^\]]+\]|【[^】]+】|［[^］]+］)/y;
-  const JA_RE = /[぀-ヿ㐀-鿿豈-﫿ｦ-ﾟ]/; // kana, kanji, half-width kana
+  const JA_RE = /[぀-ヿ㐀-鿿豈-﫿ｦ-ﾟ]/; // kana, kanji, half-width kana
   function shortTitle(t) {
     let keep = "", m;
     GROUP_RE.lastIndex = 0;
@@ -43,7 +42,7 @@
   }
 
   // ---------- current issue detection ----------
-  // mode "issue": /owner/repo/issues/N, `?issue=o|r|n` = sub-issue opened in GitHub's side panel
+  // mode "issue": /owner/repo/issues/N, `?issue=o|r|n` = issue opened in GitHub's side panel
   // mode "pane":  project view, `?pane=issue&issue=o|r|n` = the issue shown in the project pane
   function currentIssue() {
     const url = new URL(location.href);
@@ -54,22 +53,29 @@
     return null;
   }
 
-  // ---------- find the "Sub-issues" section in the DOM ----------
+  // ---------- GitHub's own Sub-issues block ----------
+  function headerNum(h) {
+    const t = h.querySelector('[class*="issueNumberText"]')?.textContent || h.textContent || "";
+    const all = [...t.matchAll(/#(\d+)/g)];
+    return all.length ? all[all.length - 1][1] : null;
+  }
+
   // Issue number shown in the header of the issue viewer that contains `el`
   // (the page itself and the side panel each render their own viewer).
   function viewerIssueNum(el) {
     for (let n = el.parentElement; n; n = n.parentElement) {
       const h = n.querySelector('[data-testid="issue-header"]');
-      if (!h) continue;
-      const t = h.querySelector('[class*="issueNumberText"]')?.textContent || h.textContent || "";
-      const all = [...t.matchAll(/#(\d+)/g)];
-      return all.length ? all[all.length - 1][1] : null;
+      if (h) return headerNum(h);
     }
     return null;
   }
 
+  // issue numbers shown by the issue viewers on the page (the page itself, GitHub's side panel)
+  const viewerNums = () => [...document.querySelectorAll('[data-testid="issue-header"]')].map(headerNum);
+  const subIssueLists = () => [...document.querySelectorAll('[data-testid="sub-issues-issue-container"]')];
+
   function findSubIssueSection(cur) {
-    const conts = [...document.querySelectorAll('[data-testid="sub-issues-issue-container"]')];
+    const conts = subIssueLists();
     if (conts.length) {
       const nums = conts.map(viewerIssueNum);
       let i = nums.indexOf(cur.num);
@@ -79,7 +85,7 @@
 
     // older markup: heading / button whose text starts with "Sub-issues".
     // Skip our own panel (its title is "Sub-issues của #…") and never climb up to a block that holds the
-    // whole issue, otherwise links in the description get listed and the panel flickers.
+    // whole issue, otherwise links in the description would count as sub-issues.
     for (const el of document.querySelectorAll("h2, h3, h4, button, span")) {
       if (el.closest("#" + PANEL_ID)) continue;
       const t = (el.textContent || "").trim();
@@ -94,173 +100,38 @@
     return null;
   }
 
-  // ---------- read one row ----------
-  // Elements of `row` that are not inside a nested row (boundary selector `b`).
-  const own = (row, sel, b) =>
-    [...row.querySelectorAll(sel)].filter((el) => {
-      const c = el.closest(b);
-      return !c || c === row || !row.contains(c);
-    });
-
-  function rowState(row, b) {
-    for (const el of own(row, "svg, [data-status]", b)) {
-      const cls = el.getAttribute("class") || "";
-      const st = el.getAttribute("data-status") || "";
-      const lab = el.tagName.toLowerCase() === "svg" ? el.getAttribute("aria-label") || "" : "";
-      if (/octicon-skip\b/.test(cls) || /not.?planned/i.test(st + " " + lab)) return "skipped";
-      if (/octicon-issue-closed\b/.test(cls) || /closed/i.test(st) || /^(closed|completed)/i.test(lab)) return "closed";
+  // GitHub's own link to `it` in a Sub-issues list on the page: clicking it opens the side panel the way GitHub does.
+  // The title link is the longest one (a row may also link its "#123").
+  function nativeLink(cur, it) {
+    const lists = subIssueLists();
+    if (!lists.length) {
+      const sec = findSubIssueSection(cur);
+      if (sec) lists.push(sec);
     }
-    return "open";
-  }
-
-  // "1 of 2" badge GitHub shows on rows that have their own sub-issues
-  function rowProgress(row, b) {
-    for (const el of own(row, "span, div", b)) {
-      const m = (el.textContent || "").trim().match(/^(\d+)\s*(?:of|\/)\s*(\d+)$/);
-      if (m) return `${m[1]}/${m[2]}`;
-    }
-    return "";
-  }
-
-  // assignee avatars GitHub shows at the end of a row
-  function rowAssignees(row, b) {
-    const out = [];
-    const seen = new Set();
-    for (const img of own(row, "img", b)) {
-      const hint = `${img.src} ${img.getAttribute("class") || ""} ${img.getAttribute("data-testid") || ""}`;
-      if (!/avatar/i.test(hint)) continue;
-      const link = img.closest("a[href]");
-      const name = (img.getAttribute("alt") || img.getAttribute("title") || link?.getAttribute("aria-label") ||
-        link?.getAttribute("href")?.split("/").pop() || "").replace(/^@/, "").trim();
-      const k = name || img.src;
-      if (seen.has(k)) continue;
-      seen.add(k);
-      out.push({ src: img.src, name });
-    }
-    return out;
-  }
-
-  // GitHub's expand/collapse control of a TreeView row
-  function nativeToggle(li) {
-    const pick = (sel) => own(li, sel, TREEITEM)[0];
-    return (
-      pick('[class*="TreeViewItemToggle"], [class*="TreeView-item-toggle"]') ||
-      pick("button[aria-expanded]:not([aria-haspopup])") ||
-      pick("svg.octicon-chevron-down, svg.octicon-chevron-right, svg.octicon-triangle-down, svg.octicon-triangle-right")?.parentElement ||
-      null
-    );
-  }
-
-  // null = row has no sub-issues, otherwise whether its branch is open in GitHub's list.
-  // aria-expanded alone is not enough: TreeView drops it while a collapsed branch hasn't loaded its children.
-  function expandState(li, progress) {
-    const ex = li.getAttribute("aria-expanded");
-    if (ex !== null) return ex === "true";
-    if (li.querySelector(TREEITEM)) return true;
-    const tog = nativeToggle(li);
-    if (tog) return !!tog.querySelector(".octicon-chevron-down, .octicon-triangle-down");
-    return progress ? false : null;
-  }
-
-  function collectSubIssues(cur) {
-    const sec = findSubIssueSection(cur);
-    if (!sec) return null;
-    const rootKey = refKey(cur);
-    const seen = new Set();
-    const out = [];
-    const push = (ref, a, row, b, depth, isTree) => {
-      const key = refKey(ref);
-      if (seen.has(key) || key === rootKey) return;
-      const title = (a.textContent || "").trim();
-      if (!title) return;
-      seen.add(key);
-      const progress = rowProgress(row, b);
-      out.push({ ...ref, key, title, depth, row, a, progress, state: rowState(row, b), assignees: rowAssignees(row, b),
-        expanded: isTree ? expandState(row, progress) : null });
-    };
-
-    const rows = sec.querySelectorAll(TREEITEM);
-    if (rows.length) {
-      // TreeView markup: nesting comes from aria-level
-      for (const li of rows) {
-        // the title link is the longest one (a row may also link its "#123")
-        let a = null, ref = null;
-        for (const x of own(li, 'a[href*="/issues/"]', TREEITEM)) {
-          const r = parseIssueLink(x);
-          if (r && x.textContent.trim().length > (a ? a.textContent.trim().length : 0)) { a = x; ref = r; }
-        }
-        if (!a) continue;
-        let depth = parseInt(li.getAttribute("aria-level"), 10) - 1;
-        if (!(depth >= 0)) {
-          depth = 0;
-          for (let p = li.parentElement; p && p !== sec; p = p.parentElement) if (p.matches(TREEITEM)) depth++;
-        }
-        push(ref, a, li, TREEITEM, depth, true);
-      }
-    } else {
-      // plain list markup: nesting = number of ancestor <li>
+    let best = null;
+    for (const sec of lists) {
       for (const a of sec.querySelectorAll('a[href*="/issues/"]')) {
-        const ref = parseIssueLink(a);
-        if (!ref) continue;
-        let depth = -1;
-        for (let p = a.parentElement; p && p !== sec; p = p.parentElement) if (p.tagName === "LI") depth++;
-        push(ref, a, a.closest("li") || a.parentElement, "li", Math.max(0, depth), false);
+        const r = parseIssueLink(a);
+        if (r && refKey(r) === it.key && a.textContent.trim().length > (best ? best.textContent.trim().length : 0)) best = a;
       }
     }
-
-    const min = Math.min(...out.map((i) => i.depth));
-    for (const i of out) i.depth -= min;
-    return out;
+    return best;
   }
 
-  // ---------- actions on GitHub's own list ----------
-  function freshRow(cur, it) {
-    return collectSubIssues(cur)?.find((x) => x.key === it.key) || null;
-  }
-
-  function toggleNative(cur, it) {
-    const li = freshRow(cur, it)?.row;
-    if (!li) return;
-    // GitHub may focus the row it toggles: keep the page where it is and the focus where it was
-    const x = scrollX, y = scrollY, focused = document.activeElement;
-    const t = nativeToggle(li);
-    if (t) {
-      if (typeof t.click === "function") t.click();
-      else t.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    } else {
-      // TreeView keyboard handling as last resort
-      const key = li.getAttribute("aria-expanded") === "true" ? "ArrowLeft" : "ArrowRight";
-      li.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+  // GitHub's Sub-issues list of an issue shown on the page changed (sub-issue added, removed, closed…):
+  // fetch that issue again.
+  const nativeSigs = new Map(); // issue key -> what its list looked like
+  function watchNative(refs) {
+    const lists = subIssueLists();
+    for (const ref of refs) {
+      const sec = lists.find((c) => viewerIssueNum(c) === ref.num);
+      if (!sec) continue;
+      const key = refKey(ref);
+      const sig = sec.textContent + [...sec.querySelectorAll("svg[class]")].map((s) => s.getAttribute("class")).join();
+      const old = nativeSigs.get(key);
+      nativeSigs.set(key, sig);
+      if (old !== undefined && old !== sig) refresh(key, 3000);
     }
-    if (scrollX !== x || scrollY !== y) scrollTo(x, y);
-    const now = document.activeElement;
-    if (now === focused) return;
-    if (focused && focused !== document.body && focused.isConnected) focused.focus({ preventScroll: true });
-    else now?.blur?.();
-  }
-
-  function sidePanelShows(it) {
-    const v = new URL(location.href).searchParams.get("issue") || "";
-    return v.toLowerCase() === refParam(it).toLowerCase();
-  }
-
-  let openWatch = null;
-  function openItem(cur, it) {
-    const href = panelHref(cur, it);
-    if (cur.mode !== "issue") { location.assign(href); return; } // project pane is a React app, pushState won't re-render
-    // Clicking GitHub's own link opens the side panel without reloading the page.
-    const a = freshRow(cur, it)?.a;
-    if (!a?.isConnected) { location.assign(href); return; }
-    const before = location.href;
-    a.click();
-    // Load the URL only if GitHub did nothing. Once the panel opened or the URL moved at all
-    // (e.g. the user already closed the panel again) stop watching, or closing it would reload the page.
-    clearInterval(openWatch);
-    let ticks = 0;
-    openWatch = setInterval(() => {
-      if (sidePanelShows(it) || location.href !== before) { clearInterval(openWatch); return; }
-      if (++ticks >= 15) { clearInterval(openWatch); location.assign(href); }
-    }, 100);
   }
 
   // Smooth-scroll the page to GitHub's Sub-issues block, then flash it once the scroll has settled.
@@ -284,203 +155,103 @@
     setTimeout(flash, 1200); // already in view -> no scrollend
   }
 
-  // ---------- Project status ----------
-  // GitHub's issue page embeds the issue's project items (Status value + option color), so a same-origin
-  // fetch with the user's cookies is enough; no API token. Logged-out pages carry them as JSON
-  // (react-app.embeddedData), logged-in pages as a seroval stream: JavaScript such as
-  // `fieldValueByName:$R[927]={name:"Todo",color:"BLUE",isArchived:!1}`. Both are read below without eval.
-  // The cache is kept in chrome.storage.local, so after F5 a row shows its last known status at once
-  // and is refreshed in the background when older than STATUS_TTL.
-  const STATUS_TTL = 120000;
-  const STATUS_CONCURRENCY = 4;
-  const STATUS_STORE = "gsnStatus";
-  const STATUS_KEEP = 500;
-  // issue key -> { status, at, loading }; status: object, null = in no project, undefined = never loaded
-  const statusCache = new Map();
-  const statusQueue = [];
-  let statusRunning = 0;
-  let statusReady = false; // stored cache read (or no storage)
+  // ---------- issue data ----------
+  // Every issue of the tree is read from `/owner/repo/issues/N/secondary_view`, the JSON GitHub's issue page loads
+  // itself (same origin, the user's cookies, no API token): the issue's parent, its sub-issues (title, state,
+  // assignees, progress) and its Project items (Status value + option color). Without `markAsRead` it leaves
+  // notifications alone.
+  // The tree is followed up from the current issue to the one without a parent, then down from there.
+  // Issues are kept in chrome.storage.local, so after F5 the tree shows at once and is refreshed in the
+  // background when older than NODE_TTL.
+  const NODE_TTL = 120000;
+  const CONCURRENCY = 4;
+  const STORE = "gsnNodes";
+  const KEEP = 2000;
+  const MAX_DEPTH = 12; // GitHub nests sub-issues 8 levels deep at most
+  // issue key -> { owner, repo, num, key, title, state, assignees, total, done, parent, kids, more, status, at, seen, busy }
+  // parent: key, null = root, undefined = not known yet; kids: keys, undefined = not known yet
+  // status: object, null = in no project, undefined = never loaded; at = when the issue itself was fetched
+  const nodes = new Map();
+  const queue = [];
+  let running = 0;
+  let ready = false; // stored issues read (or no storage)
   let saveTimer = null;
 
   try {
-    chrome.storage.local.get(STATUS_STORE, (v) => {
-      for (const [k, e] of Object.entries(v?.[STATUS_STORE] || {})) {
-        if (!statusCache.has(k)) statusCache.set(k, { status: e.s, at: e.at });
+    chrome.storage.local.get(STORE, (v) => {
+      for (const [key, e] of Object.entries(v?.[STORE] || {})) {
+        if (!nodes.has(key)) nodes.set(key, { ...e, key, busy: false });
       }
-      statusReady = true;
+      ready = true;
       schedule();
     });
+    chrome.storage.local.remove("gsnStatus"); // Status cache of the previous version
   } catch {
-    statusReady = true; // no extension storage (page without the extension context)
+    ready = true; // no extension storage (page without the extension context)
   }
 
-  function saveStatus() {
+  function saveNodes() {
     if (saveTimer) return;
     saveTimer = setTimeout(() => {
       saveTimer = null;
-      const known = [...statusCache].filter(([, c]) => c.status !== undefined).sort((a, b) => b[1].at - a[1].at);
+      const keep = [...nodes.values()].filter((n) => n.title).sort((a, b) => b.seen - a.seen).slice(0, KEEP);
       const out = {};
-      for (const [k, c] of known.slice(0, STATUS_KEEP)) out[k] = { s: c.status, at: c.at };
-      try { chrome.storage.local.set({ [STATUS_STORE]: out }); } catch {} // extension reloaded: context gone
+      for (const { key, busy, dirty, ...n } of keep) out[key] = n;
+      try { chrome.storage.local.set({ [STORE]: out }); } catch {} // extension reloaded: context gone
     }, 1000);
   }
 
-  // keep the color shown while the status is fetched again
-  function markStale(key) {
-    const c = statusCache.get(key);
-    if (c && !c.loading) c.at = 0;
-  }
-
-  const IDENT_RE = /[A-Za-z_$][\w$]*/y;
-  const NUM_RE = /-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?n?/iy;
-  const REF_RE = /\[(\d+)\]/y;
-  const LITERALS = new Map([["null", null], ["true", true], ["false", false], ["undefined", undefined], ["NaN", NaN], ["Infinity", Infinity]]);
-  const ESCAPES = { n: "\n", r: "\r", t: "\t", b: "\b", f: "\f", v: "\v", 0: "\0" };
-
-  function matchAt(re, s, i) {
-    re.lastIndex = i;
-    return re.exec(s)?.[0] ?? null;
-  }
-
-  // index just past the string literal that starts at s[i]
-  function strEnd(s, i) {
-    const q = s[i];
-    for (i++; i < s.length; i++) {
-      if (s[i] === "\\") i++;
-      else if (s[i] === q) return i + 1;
+  function upsert(ref) {
+    const key = refKey(ref);
+    let n = nodes.get(key);
+    if (!n) {
+      n = { owner: ref.owner, repo: ref.repo, num: String(ref.num), key, title: "", state: "open", at: 0, seen: 0 };
+      nodes.set(key, n);
     }
-    return s.length;
+    return n;
   }
 
-  const unquote = (lit) =>
-    lit.slice(1, -1).replace(/\\(u\{[\da-f]+\}|u[\da-f]{4}|x[\da-f]{2}|[\s\S])/gi, (_, e) => {
-      if (e.length > 1 && (e[0] === "u" || e[0] === "x")) {
-        return String.fromCodePoint(parseInt(e.replace(/^[ux]\{?|\}$/g, ""), 16));
-      }
-      return ESCAPES[e] ?? e;
-    });
+  function refOf(x) {
+    const owner = x?.repository?.owner?.login, repo = x?.repository?.name;
+    if (owner && repo && x.number != null) return { owner, repo, num: String(x.number) };
+    try {
+      const m = new URL(x.url).pathname.match(ISSUE_RE);
+      if (m) return { owner: m[1], repo: m[2], num: m[3] };
+    } catch {}
+    return null;
+  }
 
-  // Where the `projectItems` value of issue #num starts in one script: in the object that also holds
-  // `number: num`, or (data split by fragment) in one holding the `id` of that issue. -1 when absent.
-  function findProjectItems(src, num) {
-    const stack = [];
-    const found = [];
-    const ids = new Set();
-    const onKey = (f, k, v) => {
-      if (k === "number") f.num = matchAt(NUM_RE, src, v);
-      else if (k === "id" && src[v] === '"') f.id = src.slice(v, strEnd(src, v));
-      else if (k === "projectItems" && f.pi < 0) f.pi = v;
-    };
-    for (let i = 0; i < src.length; i++) {
-      const c = src[i];
-      const top = stack[stack.length - 1];
-      if (c === '"' || c === "'" || c === "`") {
-        const e = strEnd(src, i);
-        if (top?.obj && src[e] === ":") onKey(top, unquote(src.slice(i, e)), e + 1);
-        i = e - 1;
-      } else if (c === "{" || c === "[" || c === "(") {
-        stack.push({ obj: c === "{", num: null, id: null, pi: -1 });
-      } else if (c === "}" || c === "]" || c === ")") {
-        const f = stack.pop();
-        if (!f?.obj) continue;
-        if (f.num === num && f.id) ids.add(f.id);
-        if (f.pi >= 0) found.push(f);
-      } else if (top?.obj && /[A-Za-z_$]/.test(c) && !/[\w$]/.test(src[i - 1] || "")) {
-        const k = matchAt(IDENT_RE, src, i);
-        if (src[i + k.length] === ":") onKey(top, k, i + k.length + 1);
-        i += k.length - 1;
-      }
+  function stateOf(state, reason) {
+    if (!/closed/i.test(state || "")) return "open";
+    return /not_planned|duplicate/i.test(reason || "") ? "skipped" : "closed";
+  }
+
+  const avatar = (u) => (u ? u + (u.includes("?") ? "&" : "?") + "s=40" : "");
+
+  // What an issue's JSON tells about one of its relatives (a sub-issue or the parent).
+  function learn(x) {
+    const ref = refOf(x);
+    if (!ref) return null;
+    const n = upsert(ref);
+    if (x.title) n.title = x.title;
+    if (x.state) n.state = stateOf(x.state, x.stateReason);
+    if (x.subIssuesSummary) {
+      n.total = x.subIssuesSummary.total || 0;
+      n.done = x.subIssuesSummary.completed || 0;
     }
-    const hit = found.find((f) => f.num === num) || found.find((f) => f.id && ids.has(f.id));
-    return hit ? hit.pi : -1;
-  }
-
-  // One data value (object, array, string, number, literal, `$R[n]` reference or `$R[n]=value`) of a JSON or
-  // seroval text starting at `pos`. Anything else (functions, constructors…) is skipped and read as undefined.
-  function readValue(src, ctx, pos, depth = 0) {
-    let i = pos;
-    const ws = () => { while (i < src.length && /\s/.test(src[i])) i++; };
-    const fail = () => { throw new Error(`unexpected "${src.slice(i, i + 20)}"`); };
-    const str = () => { const e = strEnd(src, i); const v = unquote(src.slice(i, e)); i = e; return v; };
-    const skip = () => { // up to the next , } ] ) of this level
-      for (let d = 0; i < src.length; i++) {
-        const c = src[i];
-        if (c === '"' || c === "'" || c === "`") i = strEnd(src, i) - 1;
-        else if (c === "{" || c === "[" || c === "(") d++;
-        else if (c === "}" || c === "]" || c === ")") { if (d-- === 0) return; }
-        else if (c === "," && d === 0) return;
-      }
-    };
-    const resolve = (ref) => {
-      if (ctx.refs.has(ref)) return ctx.refs.get(ref);
-      const at = ctx.all.indexOf(ref + "=");
-      if (at < 0 || depth > 20) return undefined;
-      const v = readValue(ctx.all, ctx, at + ref.length + 1, depth + 1);
-      ctx.refs.set(ref, v);
-      return v;
-    };
-    const val = () => {
-      ws();
-      const c = src[i];
-      if (c === "{" || c === "[") {
-        const isObj = c === "{";
-        const close = isObj ? "}" : "]";
-        const out = isObj ? {} : [];
-        i++;
-        for (;;) {
-          ws();
-          if (src[i] === close) { i++; return out; }
-          if (!isObj) {
-            if (src[i] === ",") out.push(undefined); // hole
-            else out.push(val());
-          } else {
-            let k;
-            if (src[i] === '"' || src[i] === "'") k = str();
-            else {
-              k = matchAt(IDENT_RE, src, i) ?? matchAt(NUM_RE, src, i);
-              if (k == null) fail();
-              i += k.length;
-            }
-            ws();
-            if (src[i] !== ":") fail();
-            i++;
-            out[k] = val();
-          }
-          ws();
-          if (src[i] === ",") i++;
-          else if (src[i] !== close) fail();
-        }
-      }
-      if (c === '"' || c === "'") return str();
-      if (c === "!") { i++; ws(); const n = matchAt(NUM_RE, src, i); if (n == null) fail(); i += n.length; return !Number(n); }
-      const n = matchAt(NUM_RE, src, i);
-      if (n != null) { i += n.length; return Number(n.replace(/n$/i, "")); }
-      const id = matchAt(IDENT_RE, src, i);
-      if (id != null) {
-        i += id.length;
-        const r = matchAt(REF_RE, src, i);
-        if (r != null) {
-          const ref = id + r;
-          i += r.length;
-          ws();
-          if (src[i] !== "=" || src[i + 1] === "=") return resolve(ref);
-          i++;
-          const v = val();
-          ctx.refs.set(ref, v);
-          return v;
-        }
-        if (LITERALS.has(id)) return LITERALS.get(id);
-        if (id === "void") { ws(); const z = matchAt(NUM_RE, src, i); if (z != null) i += z.length; return undefined; }
-      }
-      skip();
-      return undefined;
-    };
-    return val();
+    const people = x.assignees || x.assignedActors;
+    if (people) {
+      n.assignees = (people.edges ? people.edges.map((e) => e?.node) : people.nodes || [])
+        .filter(Boolean)
+        .map((u) => ({ src: avatar(u.avatarUrl), name: u.login || u.name || "" }));
+    }
+    n.seen = Date.now();
+    return n;
   }
 
   function pickStatus(items) {
-    const nodes = items?.edges ? items.edges.map((e) => e?.node) : items?.nodes || [];
-    for (const n of nodes) {
+    const list = items?.edges ? items.edges.map((e) => e?.node) : items?.nodes || [];
+    for (const n of list) {
       const v = n?.fieldValueByName;
       if (!n || n.isArchived || !v?.name) continue;
       return { name: v.name, color: String(v.color || "GRAY").toUpperCase(), project: n.project?.title || "" };
@@ -488,46 +259,92 @@
     return null;
   }
 
-  async function fetchStatus(it) {
-    const r = await fetch(issueHref(it), { headers: { Accept: "text/html" }, credentials: "same-origin" });
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    const doc = new DOMParser().parseFromString(await r.text(), "text/html");
-    const texts = [...doc.querySelectorAll("script:not([src])")].map((s) => s.textContent);
-    const ctx = { all: texts.join("\n;\n"), refs: new Map() };
-    for (const t of texts) {
-      if (!t.includes("projectItems")) continue;
-      const at = findProjectItems(t, it.num);
-      if (at >= 0) return pickStatus(readValue(t, ctx, at));
+  function absorb(n, iss) {
+    if (iss.title) n.title = iss.title;
+    if (iss.state) n.state = stateOf(iss.state, iss.stateReason);
+    if (iss.subIssuesSummary) {
+      n.total = iss.subIssuesSummary.total || 0;
+      n.done = iss.subIssuesSummary.completed || 0;
     }
-    return null;
+    n.parent = (iss.parent && learn(iss.parent)?.key) || null;
+    if (iss.subIssues) {
+      const kids = (iss.subIssues.nodes || []).map(learn).filter((k) => k && k !== n);
+      for (const k of kids) k.parent = n.key;
+      n.kids = kids.map((k) => k.key);
+      const count = iss.subIssuesConnection?.totalCount ?? n.total ?? 0;
+      n.more = Math.max(0, count - n.kids.length);
+    } else { // no list in the response: keep the last one, count the rest
+      n.kids = n.kids || [];
+      n.more = Math.max(0, (n.total || 0) - n.kids.length);
+    }
+    n.status = pickStatus(iss.projectItems);
   }
 
-  function pumpStatus() {
-    while (statusRunning < STATUS_CONCURRENCY && statusQueue.length) {
-      const it = statusQueue.shift();
-      const prev = statusCache.get(it.key)?.status ?? null;
-      statusRunning++;
-      fetchStatus(it)
-        .catch(() => prev)
-        .then((status) => {
-          statusCache.set(it.key, { status, at: Date.now() });
-          statusRunning--;
-          saveStatus();
+  async function fetchIssue(n) {
+    const r = await fetch(`${issueHref(n)}/secondary_view`, {
+      headers: { Accept: "application/json", "X-Requested-With": "XMLHttpRequest", "GitHub-Verified-Fetch": "true" },
+      credentials: "same-origin",
+    });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const iss = (await r.json())?.data?.repository?.issue;
+    if (!iss) throw new Error("no issue in the response");
+    return iss;
+  }
+
+  function pump() {
+    while (running < CONCURRENCY && queue.length) {
+      const n = queue.shift();
+      running++;
+      fetchIssue(n)
+        .then((iss) => absorb(n, iss))
+        .catch(() => {
+          // no access, deleted, network: keep what is known, stop the loading marks
+          if (n.parent === undefined) n.parent = null;
+          if (!n.kids) { n.kids = []; n.more = n.total || 0; }
+          if (n.status === undefined) n.status = null;
+        })
+        .finally(() => {
+          n.at = n.seen = Date.now();
+          n.busy = false;
+          if (n.dirty) { n.dirty = false; n.at = 0; }
+          running--;
+          saveNodes();
           schedule();
-          pumpStatus();
+          pump();
         });
     }
   }
 
-  // Cached status of an issue (undefined until first known); queues a fetch when missing or stale.
-  function issueStatus(it) {
-    if (!statusReady) return undefined;
-    const c = statusCache.get(it.key);
-    if (c && (c.loading || Date.now() - c.at < STATUS_TTL)) return c.status;
-    statusCache.set(it.key, { status: c?.status, at: 0, loading: true });
-    statusQueue.push({ key: it.key, owner: it.owner, repo: it.repo, num: it.num });
-    pumpStatus();
-    return c?.status;
+  // Queue a fetch of `n` when it was never fetched or is stale; `urgent` ones (the way up to the root) go first.
+  function want(n, urgent) {
+    if (!ready || n.busy || (n.at && Date.now() - n.at < NODE_TTL)) return;
+    n.busy = true;
+    if (urgent) queue.unshift(n);
+    else queue.push(n);
+    pump();
+  }
+
+  // Fetch an issue again: now, or `minGap` ms after its last fetch. Its row keeps what it shows meanwhile.
+  function refresh(key, minGap = 0) {
+    const n = key && nodes.get(key);
+    if (!n) return;
+    if (n.busy) { n.dirty = true; return; }
+    const due = Math.max(0, n.at + minGap - Date.now());
+    n.at = Math.min(n.at, Date.now() - NODE_TTL + due);
+    setTimeout(schedule, due + 20);
+  }
+
+  // Follow the parents up from `key`. While a parent is still being fetched, the highest issue known so far
+  // stands in for the root.
+  function findRoot(key) {
+    const path = new Set();
+    for (let k = key; ;) {
+      path.add(k);
+      const n = nodes.get(k);
+      want(n, true);
+      if (!n.parent || path.has(n.parent) || path.size > MAX_DEPTH || !nodes.has(n.parent)) return k;
+      k = n.parent;
+    }
   }
 
   // ---------- link building ----------
@@ -545,18 +362,76 @@
     return `${location.origin}/${cur.owner}/${cur.repo}/issues/${cur.num}?issue=${encodeURIComponent(refParam(it))}`;
   }
 
+  // ---------- opening an issue ----------
+  // Push the URL and let GitHub's router react to it as on Back / Forward: the side panel opens or closes without
+  // reloading the page. GitHub remounts its app for it (new <body>), so this is only for issues missing from
+  // the Sub-issues lists on the page.
+  function softNav(href) {
+    history.pushState(history.state, "", href);
+    dispatchEvent(new PopStateEvent("popstate", { state: history.state }));
+  }
+
+  let navWatch = null;
+  function openItem(cur, it) {
+    const own = it.key === refKey(cur); // the page's own issue: close the side panel
+    if (cur.mode !== "issue") { // the project pane does not follow pushState
+      if (!own) location.assign(panelHref(cur, it));
+      return;
+    }
+    const href = own ? issueHref(cur) : panelHref(cur, it);
+    clearInterval(navWatch);
+    const shows = () => {
+      const nums = viewerNums();
+      return own ? nums.length <= 1 : nums.filter((n) => n === it.num).length > (it.num === cur.num ? 1 : 0);
+    };
+    if (shows()) return;
+    // GitHub's own link when the issue is in a Sub-issues list on the page, else the URL is pushed.
+    // Stop watching once the issue shows or the user went elsewhere; load the URL only if GitHub did nothing.
+    const before = location.href;
+    const x = scrollX, y = scrollY; // the remount after softNav scrolls the page to the top
+    const a = !own && nativeLink(cur, it);
+    if (a) a.click();
+    else softNav(href);
+    let soft = !a, ticks = 0;
+    navWatch = setInterval(() => {
+      ticks++;
+      if (shows()) {
+        clearInterval(navWatch);
+        if (soft && (scrollX !== x || scrollY !== y)) scrollTo(x, y);
+        return;
+      }
+      if (!soft) {
+        if (location.href !== before) { clearInterval(navWatch); return; } // GitHub took the link
+        if (ticks >= 15) { soft = true; ticks = 0; softNav(href); }
+        return;
+      }
+      if (location.href !== href) { clearInterval(navWatch); return; }
+      if (ticks >= 40) { clearInterval(navWatch); location.assign(href); }
+    }, 100);
+  }
+
   // ---------- panel ----------
+  // GitHub may swap the whole <body> (Turbo visit, app remount after Back / Forward): the panel is put back into
+  // the new one, and copies of it restored from a page snapshot (rows without handlers) are dropped.
+  let panelEl = null;
   function ensurePanel() {
-    let p = document.getElementById(PANEL_ID);
-    if (p) return p;
-    p = document.createElement("div");
+    for (const el of document.querySelectorAll("#" + PANEL_ID)) if (el !== panelEl) el.remove();
+    if (panelEl) {
+      if (!panelEl.isConnected) {
+        document.body.appendChild(panelEl);
+        scrolledTo = ""; // the list lost its scroll position
+        lastKey = "";
+      }
+      return panelEl;
+    }
+    const p = (panelEl = document.createElement("div"));
     p.id = PANEL_ID;
     p.innerHTML = `
       <div class="gsn-head">
         <span class="gsn-title">Sub-issues</span>
         <span class="gsn-count"></span>
         <button class="gsn-btn gsn-locate" title="Cuộn tới Sub-issues trên trang">${LOCATE}</button>
-        <button class="gsn-btn gsn-refresh" title="Quét lại">↻</button>
+        <button class="gsn-btn gsn-refresh" title="Tải lại">↻</button>
         <button class="gsn-btn gsn-toggle" title="Thu gọn / mở rộng">–</button>
       </div>
       <input class="gsn-search" placeholder="Lọc theo tiêu đề hoặc #số…" />
@@ -568,11 +443,14 @@
       collapsed = !collapsed;
       chrome.storage?.sync?.set({ gsnCollapsed: collapsed });
       applyCollapsed(p);
+      if (!collapsed) { scrolledTo = ""; lastKey = ""; schedule(); } // bring the viewed issue's row in sight
     };
     p.querySelector(".gsn-refresh").onclick = (e) => {
       e.stopPropagation();
-      pending.clear();
-      for (const k of statusCache.keys()) markStale(k);
+      for (const n of nodes.values()) {
+        if (n.busy) n.dirty = true;
+        else n.at = 0;
+      }
       lastKey = "";
       render();
     };
@@ -585,9 +463,9 @@
       if (!row) return;
       const it = shown.get(row.dataset.key);
       const onCaret = !!e.target.closest(".gsn-caret") && it?.expanded != null;
-      if (!it || it.loading || onCaret) {
+      if (!it || it.placeholder || onCaret) {
         e.preventDefault();
-        if (onCaret) toggleBranch(shownCur, it);
+        if (onCaret) toggleBranch(it);
         return;
       }
       if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.button !== 0) return; // browser opens the issue in a new tab
@@ -635,64 +513,91 @@
   }
 
   // ---------- expand / collapse ----------
-  // A caret click flips the branch in the panel at once (children last seen under that row, or a
-  // "loading" row) while GitHub expands/collapses its own list; `pending` keeps that until GitHub agrees.
-  const pending = new Map(); // row key -> { open, until }
-  const kidsCache = new Map(); // row key -> descendants last seen, depth relative to the row
+  // Every branch is open unless the user closed it. Reopening a branch reopens its whole subtree, and the way down
+  // to the issue being viewed is opened each time that issue changes. Kept per tree for the tab's session, so
+  // closed branches survive the reload a click in the project pane does.
+  const CLOSED_STORE = "gsnClosedTrees"; // root key -> closed branch keys, last 20 trees
+  const closedSet = new Set();
+  let treeRoot = "";
+  let revealed = ""; // issue whose way down was last opened
 
-  function applyPending(items) {
-    const now = Date.now();
-    const out = [];
-    for (let i = 0; i < items.length; i++) {
-      const it = items[i];
-      let end = i + 1;
-      while (end < items.length && items[end].depth > it.depth) end++;
-      if (end > i + 1) kidsCache.set(it.key, items.slice(i + 1, end).map((k) => ({ ...k, depth: k.depth - it.depth })));
+  const readClosed = () => {
+    try { return JSON.parse(sessionStorage.getItem(CLOSED_STORE) || "{}") || {}; } catch { return {}; }
+  };
 
-      let p = pending.get(it.key);
-      if (p && (p.until < now || (p.open ? end > i + 1 : !it.expanded))) { pending.delete(it.key); p = null; }
-      if (!p) { out.push(it); continue; }
-      if (!p.open) { out.push({ ...it, expanded: false }); i = end - 1; continue; } // hide GitHub's rows now
-      out.push({ ...it, expanded: true });
-      const cached = kidsCache.get(it.key);
-      if (cached) for (const k of cached) out.push({ ...k, depth: it.depth + k.depth });
-      else out.push({ key: it.key + ":loading", depth: it.depth + 1, loading: true });
+  function useTree(root) {
+    if (root === treeRoot) return;
+    treeRoot = root;
+    revealed = "";
+    closedSet.clear();
+    const keys = readClosed()[root];
+    if (Array.isArray(keys)) for (const k of keys) closedSet.add(k);
+  }
+
+  function saveClosed() {
+    if (nodes.get(treeRoot)?.parent !== null) return; // still on the way up: not the real root
+    const all = readClosed();
+    delete all[treeRoot];
+    if (closedSet.size) all[treeRoot] = [...closedSet];
+    const roots = Object.keys(all);
+    for (const k of roots.slice(0, Math.max(0, roots.length - 20))) delete all[k];
+    try { sessionStorage.setItem(CLOSED_STORE, JSON.stringify(all)); } catch {}
+  }
+
+  function descendants(key, out = new Set()) {
+    for (const k of nodes.get(key)?.kids || []) {
+      if (out.has(k)) continue;
+      out.add(k);
+      descendants(k, out);
     }
     return out;
   }
 
-  // Every branch is opened by default: once, the first time its row is seen under the current root,
-  // so a branch the user closes afterwards stays closed. Children that appear get the same treatment.
-  const autoOpened = new Set();
-  let autoRoot = "";
-
-  function autoExpand(cur, rootKey, items) {
-    if (autoRoot !== rootKey) {
-      autoRoot = rootKey;
-      autoOpened.clear();
-    }
-    let opened = 0;
-    for (const it of items) {
-      if (it.expanded === null) continue;
-      if (autoOpened.has(it.key)) {
-        // a closed branch reopens with its whole subtree expanded again
-        if (it.expanded === false) for (const k of kidsCache.get(it.key) || []) autoOpened.delete(k.key);
-        continue;
-      }
-      autoOpened.add(it.key);
-      if (it.expanded || pending.has(it.key)) continue;
-      pending.set(it.key, { open: true, until: Date.now() + 4000 });
-      toggleNative(cur, it);
-      opened++;
-    }
-    if (opened) setTimeout(schedule, 4100);
+  function toggleBranch(it) {
+    if (closedSet.has(it.key)) {
+      closedSet.delete(it.key);
+      for (const k of descendants(it.key)) closedSet.delete(k);
+    } else closedSet.add(it.key);
+    saveClosed();
+    render();
   }
 
-  function toggleBranch(cur, it) {
-    pending.set(it.key, { open: !it.expanded, until: Date.now() + 4000 });
-    setTimeout(schedule, 4100);
-    render();
-    toggleNative(cur, it);
+  // Open every branch from the root down to `key`; false while `key` is not known to be in the tree.
+  function reveal(key) {
+    const path = [];
+    for (let k = key; k && path.length <= MAX_DEPTH; k = nodes.get(k)?.parent) {
+      if (k === treeRoot) {
+        for (const p of path) closedSet.delete(p);
+        saveClosed();
+        return true;
+      }
+      path.push(k);
+    }
+    return false;
+  }
+
+  // Rows of the tree under `root`, depth first, branches open unless closed by the user.
+  function flatten(root) {
+    const out = [];
+    const seen = new Set();
+    const visit = (key, depth) => {
+      const n = nodes.get(key);
+      if (!n || seen.has(key) || depth > MAX_DEPTH) return;
+      seen.add(key);
+      want(n);
+      const hasKids = n.kids ? n.kids.length > 0 || n.more > 0 : n.total > 0;
+      const open = hasKids && (depth === 0 || !closedSet.has(key));
+      out.push({
+        key, owner: n.owner, repo: n.repo, num: n.num, title: n.title, state: n.state, assignees: n.assignees,
+        status: n.status, depth, expanded: hasKids && depth > 0 ? open : null, progress: n.total ? `${n.done || 0}/${n.total}` : "",
+      });
+      if (!open) return;
+      if (!n.kids) { out.push({ key: key + ":loading", depth: depth + 1, placeholder: true }); return; }
+      for (const k of n.kids) visit(k, depth + 1);
+      if (n.more) out.push({ key: key + ":more", depth: depth + 1, placeholder: true, text: `… còn ${n.more} sub-issue` });
+    };
+    visit(root, 0);
+    return out;
   }
 
   // ---------- rows ----------
@@ -700,11 +605,13 @@
   let shownCur = null;
   let shownRoot = "";
   let shownActive = "";
+  let scrolledTo = ""; // issue the panel last scrolled to
 
   const namesOf = (i) => (i.assignees || []).map((u) => u.name || u.src).join(", ");
   const statusSig = (i) =>
     i.status === undefined ? "?" : i.status ? `${i.status.color}/${i.status.name}/${i.status.project}` : "";
-  const rowSig = (i) => `${i.key}:${i.depth}:${i.state}:${i.expanded}:${i.progress}:${statusSig(i)}:${namesOf(i)}:${i.title}`;
+  const rowSig = (i) =>
+    `${i.key}:${i.depth}:${i.state}:${i.expanded}:${i.progress}:${statusSig(i)}:${namesOf(i)}:${i.title}:${i.text || ""}`;
 
   function createRow() {
     const a = document.createElement("a");
@@ -714,18 +621,21 @@
     return a;
   }
 
-  function updateRow(el, it, activeKey) {
+  // active: the issue being viewed (side panel, else the page); current: the page's issue behind a side panel
+  function updateRow(el, it, activeKey, pageKey) {
     const active = it.key === activeKey;
-    const sig = rowSig(it) + (active ? ":active" : "");
+    const current = !active && it.key === pageKey;
+    const sig = rowSig(it) + (active ? ":active" : current ? ":current" : "");
     if (el.dataset.sig === sig) return;
     el.dataset.sig = sig;
     el.dataset.key = it.key;
     const q = (s) => el.querySelector(s);
     q(".gsn-indent").innerHTML = '<span class="gsn-guide"></span>'.repeat(it.depth);
-    if (it.loading) {
+    if (it.placeholder) {
       el.classList.add("gsn-placeholder");
+      el.classList.toggle("gsn-loading", !it.text);
       el.dataset.search = "";
-      q(".gsn-text").textContent = "Đang tải…";
+      q(".gsn-text").textContent = it.text || "Đang tải…";
       return;
     }
     el.href = issueHref(it);
@@ -738,6 +648,8 @@
     el.classList.remove("gsn-open", "gsn-closed", "gsn-skipped");
     el.classList.add("gsn-" + it.state);
     el.classList.toggle("gsn-active", active);
+    el.classList.toggle("gsn-current", current);
+    el.classList.toggle("gsn-root", it.depth === 0);
     const dot = q(".gsn-dot");
     if (st) dot.dataset.color = st.color;
     else if (st === undefined) dot.dataset.color = "PENDING";
@@ -772,7 +684,7 @@
   }
 
   // Update the list in place (keyed by issue) so rows can slide in / out instead of being rebuilt.
-  function reconcile(body, items, activeKey, animate) {
+  function reconcile(body, items, activeKey, pageKey, animate) {
     const old = new Map();
     for (const el of body.children) if (!el.classList.contains("gsn-leave")) old.set(el.dataset.key, el);
     let prev = null;
@@ -786,7 +698,7 @@
           setTimeout(() => el.classList.remove("gsn-enter"), 250);
         }
       }
-      updateRow(el, it, activeKey);
+      updateRow(el, it, activeKey, pageKey);
       let want = prev ? prev.nextSibling : body.firstChild;
       while (want && want.classList.contains("gsn-leave")) want = want.nextSibling; // leaving rows keep their spot
       if (el !== want) body.insertBefore(el, want);
@@ -799,41 +711,70 @@
     }
   }
 
+  // Scroll the panel (not the page) so the row of the issue being viewed is in sight.
+  function scrollToRow(body, key) {
+    const el = [...body.children].find((x) => x.dataset.key === key && !x.classList.contains("gsn-leave"));
+    if (!el || !body.offsetHeight) return false; // not there yet, or the panel is folded
+    const r = el.getBoundingClientRect(), b = body.getBoundingClientRect();
+    if (r.top < b.top || r.bottom > b.bottom) body.scrollTop += r.top - b.top - (b.height - r.height) / 2;
+    return true;
+  }
+
   function render() {
     const cur = currentIssue();
-    const panel = document.getElementById(PANEL_ID);
+    const panel = panelEl;
     if (!cur) { panel?.remove(); lastKey = ""; shownRoot = ""; return; }
-    const raw = collectSubIssues(cur);
-    // only issues that have sub-issues get the panel
-    if (!raw?.length) { panel?.classList.add("gsn-none"); lastKey = ""; return; }
+    if (!ready) return;
 
-    const rootKey = refKey(cur);
-    autoExpand(cur, rootKey, raw);
-    const activeKey = cur.active ? refKey(cur.active) : "";
-    // the issue just closed in GitHub's side panel may have had its status changed there
-    if (shownActive && shownActive !== activeKey) markStale(shownActive);
+    const pageKey = refKey(cur);
+    const activeKey = cur.active ? refKey(cur.active) : pageKey;
+    upsert(cur);
+    watchNative(cur.active ? [cur, cur.active] : [cur]);
+    // the issue just left (closed side panel, other page) may have been changed there: title, state, Status
+    if (shownActive && shownActive !== activeKey) {
+      refresh(shownActive);
+      refresh(nodes.get(shownActive)?.parent);
+    }
     shownActive = activeKey;
-    const items = applyPending(raw).map((i) => (i.loading ? i : { ...i, status: issueStatus(i) }));
-    const key = [cur.mode, rootKey, activeKey, items.map(rowSig).join(",")].join("|");
+
+    const root = findRoot(pageKey);
+    useTree(root);
+    if (revealed !== activeKey && reveal(activeKey)) revealed = activeKey;
+    const items = flatten(root);
+    // only issues that belong to a tree of sub-issues get the panel
+    if (items.length < 2) { panel?.classList.add("gsn-none"); lastKey = ""; return; }
+
+    const p = ensurePanel();
+    const locate = p.querySelector(".gsn-locate");
+    const hasNative = !!findSubIssueSection(cur);
+    if (locate.hidden === hasNative) locate.hidden = !hasNative;
+
+    const key = [cur.mode, root, activeKey, pageKey, items.map(rowSig).join(",")].join("|");
     if (key === lastKey) return;
     lastKey = key;
 
-    const p = ensurePanel();
     p.classList.remove("gsn-none");
     const body = p.querySelector(".gsn-body");
-    const animate = shownRoot === rootKey; // no animation when a different issue is shown
-    if (!animate) { shownRoot = rootKey; body.textContent = ""; }
+    const animate = shownRoot === root; // no animation when a different tree is shown
+    if (!animate) { shownRoot = root; scrolledTo = ""; body.textContent = ""; }
     shownCur = cur;
     shown = new Map(items.map((i) => [i.key, i]));
-    p.querySelector(".gsn-title").textContent = `Sub-issues của #${cur.num}`;
+    const top = nodes.get(root);
+    const title = p.querySelector(".gsn-title");
+    title.textContent = `Sub-issues của #${top.num}`;
+    title.title = top.title;
     // same as GitHub's "1 of 3": direct children only
-    const top = raw.filter((i) => i.depth === 0);
-    p.querySelector(".gsn-count").textContent = `${top.filter((i) => i.state !== "open").length}/${top.length} done`;
-    reconcile(body, items, activeKey, animate);
+    p.querySelector(".gsn-count").textContent = top.total ? `${top.done || 0}/${top.total} done` : "";
+    reconcile(body, items, activeKey, pageKey, animate);
     applyFilter(p);
+    if (scrolledTo !== activeKey) {
+      // rows that just slid in have their full height once the animation is over
+      const target = activeKey;
+      setTimeout(() => { if (scrollToRow(body, target)) scrolledTo = target; }, animate ? 200 : 0);
+    }
   }
 
-  // ---------- observe SPA navigation + lazy-loaded panel ----------
+  // ---------- observe SPA navigation + lazy-loaded page ----------
   // Throttle, not debounce: GitHub keeps mutating the page, a debounce kept postponing the update.
   let timer = null;
   function schedule() {
@@ -841,7 +782,7 @@
   }
   // changes inside our own panel never need a re-scan
   new MutationObserver((recs) => {
-    const p = document.getElementById(PANEL_ID);
+    const p = panelEl;
     if (!p || recs.some((r) => !p.contains(r.target))) schedule();
   }).observe(document.documentElement, { childList: true, subtree: true });
   for (const ev of ["turbo:load", "turbo:render", "popstate", "hashchange"]) window.addEventListener(ev, schedule);

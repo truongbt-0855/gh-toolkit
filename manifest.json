@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "GitHub Sub-issue Navigator",
-  "version": "1.2.0",
-  "description": "Thanh bên trái liệt kê cây sub-issue của issue đang mở; click để mở nhanh trong side panel của issue hoặc pane của Project.",
+  "version": "1.3.0",
+  "description": "Thanh bên trái liệt kê cả cây sub-issue (tính từ issue gốc) chứa issue đang mở; click để mở nhanh trong side panel của issue hoặc pane của Project.",
   "permissions": ["storage"],
   "host_permissions": ["https://github.com/*"],
   "content_scripts": [
